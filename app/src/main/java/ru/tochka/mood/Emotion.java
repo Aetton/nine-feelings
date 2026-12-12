@@ -25,6 +25,20 @@ public final class Emotion {
 
   public static Emotion[] defaults() {
     return new Emotion[] {
+      new Emotion("WARMTH", "Тепло", "♥", COLORS[0]),
+      new Emotion("JOYFUL", "Прёт", "⚡", COLORS[1]),
+      new Emotion("HOOKED", "Зацепило", "✧", COLORS[2]),
+      new Emotion("IRRITATED", "Бесит", "ϟ", COLORS[3]),
+      new Emotion("NEUTRAL", "Нейтрально", "○", COLORS[4]),
+      new Emotion("TENSE", "Сжало", "〰", COLORS[5]),
+      new Emotion("HURTS", "Болит", "☂", COLORS[6]),
+      new Emotion("RELIEF", "Отпустило", "≈", COLORS[7]),
+      new Emotion("TOO_MUCH", "Слишком", "!", COLORS[8])
+    };
+  }
+
+  static Emotion[] previousDefaults() {
+    return new Emotion[] {
       new Emotion("JOY", "Радость", "☺", COLORS[0]),
       new Emotion("d271572e-eb58-470b-b38d-62cfe79730f4", "Интерес", "👀", COLORS[1]),
       new Emotion("ae8ba4f7-64f2-456f-87f6-0723b4f3d025", "Спокойствие", "😌", COLORS[2]),

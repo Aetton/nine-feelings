@@ -402,7 +402,14 @@ public class MainActivity extends Activity {
               Emotion parent = choices.get(index);
               List<Emotion> variants = store.variants(parent.key);
               if (variants.isEmpty()) recordEmotion(parent);
-              else WidgetChoiceActivity.choose(this, parent, variants, this::recordEmotion);
+              else {
+                String[] options = variants.stream().map(e -> e.title).toArray(String[]::new);
+                new AlertDialog.Builder(this)
+                    .setTitle(parent.title)
+                    .setItems(options, (choice, selected) -> recordEmotion(variants.get(selected)))
+                    .setNegativeButton("Отмена", null)
+                    .show();
+              }
             })
         .setNegativeButton("Отмена", null)
         .show();

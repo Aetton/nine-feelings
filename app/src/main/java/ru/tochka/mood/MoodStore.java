@@ -28,7 +28,7 @@ public final class MoodStore extends SQLiteOpenHelper {
         c,
         name,
         null,
-        4,
+        5,
         db -> {
           throw new android.database.sqlite.SQLiteDatabaseCorruptException(
               "Diary database is corrupt; automatic deletion disabled");
@@ -78,6 +78,37 @@ public final class MoodStore extends SQLiteOpenHelper {
       db.execSQL("CREATE UNIQUE INDEX entries_uuid ON entries(uuid)");
     }
     if (oldV < 4) createVariants(db);
+    if (oldV < 5) upgradeDefaultSlots(db);
+  }
+
+  private void upgradeDefaultSlots(SQLiteDatabase db) {
+    List<Emotion> current = slots(db);
+    Emotion[] updated = Emotion.defaults();
+    Emotion[] previous = Emotion.previousDefaults();
+    Emotion[] legacy = Emotion.legacyDefaults();
+    for (int i = 0; i < updated.length; i++) {
+      Emotion old = current.get(i), replacement = updated[i];
+      if (old.key.equals(replacement.key)
+          || (!old.key.equals(previous[i].key) && !old.key.equals(legacy[i].key))) continue;
+      try (Cursor existing =
+          db.rawQuery(
+              "SELECT 1 FROM emotions WHERE emotion_key=?", new String[] {replacement.key})) {
+        if (existing.moveToFirst())
+          replacement =
+              new Emotion(
+                  UUID.randomUUID().toString(),
+                  replacement.title,
+                  replacement.symbol,
+                  replacement.color);
+      }
+      insertEmotion(db, replacement);
+      ContentValues slot = new ContentValues();
+      slot.put("emotion_key", replacement.key);
+      db.update("slots", slot, "position=?", new String[] {String.valueOf(i)});
+      ContentValues variants = new ContentValues();
+      variants.put("parent", replacement.key);
+      db.update("variants", variants, "parent=?", new String[] {old.key});
+    }
   }
 
   private void createVariants(SQLiteDatabase db) {

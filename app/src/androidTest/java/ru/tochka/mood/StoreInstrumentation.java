@@ -35,7 +35,7 @@ public final class StoreInstrumentation extends Instrumentation {
     Bundle status = new Bundle();
     status.putString("class", getClass().getName());
     status.putString("test", name);
-    status.putInt("numtests", 11);
+    status.putInt("numtests", 12);
     status.putInt("current", ++count);
     sendStatus(1, status);
     try {
@@ -103,6 +103,21 @@ public final class StoreInstrumentation extends Instrumentation {
             check(s.slots().size() == 9, "nine slots");
             check(s.slots().get(4).key.equals("NEUTRAL"), "neutral centre");
             check(s.count() == 0, "empty diary");
+            List<String> names = new ArrayList<>();
+            for (Emotion e : s.slots()) names.add(e.title);
+            check(
+                names.equals(
+                    Arrays.asList(
+                        "Тепло",
+                        "Прёт",
+                        "Зацепило",
+                        "Бесит",
+                        "Нейтрально",
+                        "Сжало",
+                        "Болит",
+                        "Отпустило",
+                        "Слишком")),
+                "new stock grid");
             boolean rejected = false;
             try {
               s.getWritableDatabase()
@@ -192,6 +207,37 @@ public final class StoreInstrumentation extends Instrumentation {
             check(s.count() == 1 && s.get(1).comment.equals("v2"), "v2 migration preserves entry");
             s.add(s.slots().get(0));
             check(s.count() == 2, "v2 can append");
+          }
+        });
+    test(
+        "versionFourCatalogMigration",
+        () -> {
+          String name = "test-migration4-" + UUID.randomUUID() + ".db";
+          try (MoodStore s = new MoodStore(getTargetContext(), name)) {
+            s.replaceSlot(1, "Своя кнопка", "Z", Emotion.COLORS[1], Arrays.asList("Свой вариант"));
+            SQLiteDatabase db = s.getWritableDatabase();
+            for (int i = 0; i < 9; i++) {
+              if (i == 1 || i == 4) continue;
+              Emotion old = Emotion.previousDefaults()[i];
+              db.execSQL(
+                  "INSERT INTO emotions VALUES(?,?,?,?)",
+                  new Object[] {old.key, old.title, old.symbol, old.color});
+              db.execSQL(
+                  "UPDATE slots SET emotion_key=? WHERE position=?", new Object[] {old.key, i});
+              db.delete("emotions", "emotion_key=?", new String[] {Emotion.defaults()[i].key});
+            }
+            s.replaceSlot(0, "Радость", "☺", Emotion.COLORS[0], Arrays.asList("Старое уточнение"));
+            s.add(s.slots().get(0));
+            db.setVersion(4);
+          }
+          try (MoodStore s = new MoodStore(getTargetContext(), name)) {
+            check(s.slots().get(0).title.equals("Тепло"), "default slot migrated");
+            check(s.latest().emotion.title.equals("Радость"), "history keeps previous label");
+            check(
+                s.variants(s.slots().get(0).key).get(0).title.equals("Старое уточнение"),
+                "existing choices transferred");
+            check(s.slots().get(1).title.equals("Своя кнопка"), "custom slot kept");
+            check(s.variants(s.slots().get(1).key).size() == 1, "custom option kept");
           }
         });
     test(

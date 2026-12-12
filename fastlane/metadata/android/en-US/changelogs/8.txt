@@ -1,0 +1,1 @@
+Updated the default emotions. Choices open inside the widget. History and custom settings are preserved.

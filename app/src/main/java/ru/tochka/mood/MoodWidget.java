@@ -12,6 +12,23 @@ import java.util.*;
 
 public class MoodWidget extends AppWidgetProvider {
   private static final String RECORD = "ru.tochka.mood.RECORD";
+  private static final String CHOOSE = "ru.tochka.mood.CHOOSE";
+  private static final int FLAGS = PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE;
+  private static final int[] OPTIONS = {R.id.choice0, R.id.choice1, R.id.choice2};
+
+  private static final class ChoicePage {
+    final int slot, page;
+    final String parent;
+
+    ChoicePage(int slot, String parent, int page) {
+      this.slot = slot;
+      this.parent = parent;
+      this.page = page;
+    }
+  }
+
+  private static final Map<Integer, ChoicePage> pages =
+      new java.util.concurrent.ConcurrentHashMap<>();
   private static final int[] CELLS = {
     R.id.cell0,
     R.id.cell1,
@@ -31,6 +48,19 @@ public class MoodWidget extends AppWidgetProvider {
   @Override
   public void onReceive(Context context, Intent intent) {
     super.onReceive(context, intent);
+    if (CHOOSE.equals(intent.getAction())) {
+      int id = intent.getIntExtra("widget", -1);
+      int slot = intent.getIntExtra("slot", -1);
+      if (id < 0 || slot < -1 || slot >= CELLS.length) return;
+      if (slot < 0) pages.remove(id);
+      else
+        pages.put(
+            id,
+            new ChoicePage(
+                slot, intent.getStringExtra("parent"), Math.max(0, intent.getIntExtra("page", 0))));
+      update(context, AppWidgetManager.getInstance(context), id);
+      return;
+    }
     if (!RECORD.equals(intent.getAction())) return;
     Context c = context.getApplicationContext();
     int slot = intent.getIntExtra("slot", -1), widget = intent.getIntExtra("widget", -1);
@@ -69,6 +99,7 @@ public class MoodWidget extends AppWidgetProvider {
           main.post(
               () -> {
                 try {
+                  pages.remove(widget);
                   confirmations.put(widget, entryId);
                   refreshAll(c);
                 } catch (RuntimeException ex) {
@@ -106,7 +137,10 @@ public class MoodWidget extends AppWidgetProvider {
 
   @Override
   public void onDeleted(Context c, int[] ids) {
-    for (int id : ids) confirmations.remove(id);
+    for (int id : ids) {
+      confirmations.remove(id);
+      pages.remove(id);
+    }
   }
 
   static void refreshAll(Context c) {
@@ -128,7 +162,8 @@ public class MoodWidget extends AppWidgetProvider {
         c, 0, intent, PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
   }
 
-  static Intent recordIntent(Context context, int widget, int slot, String key, boolean variant) {
+  private static Intent recordIntent(
+      Context context, int widget, int slot, String key, boolean variant) {
     return new Intent(context, MoodWidget.class)
         .setAction(RECORD)
         .putExtra("slot", slot)
@@ -136,6 +171,53 @@ public class MoodWidget extends AppWidgetProvider {
         .putExtra("widget", widget)
         .putExtra("variant", variant)
         .setData(android.net.Uri.parse("mood://record/" + widget + "/" + slot + "/" + key));
+  }
+
+  private static PendingIntent choose(Context c, int id, int slot, String parent, int page) {
+    Intent intent =
+        new Intent(c, MoodWidget.class)
+            .setAction(CHOOSE)
+            .putExtra("widget", id)
+            .putExtra("slot", slot)
+            .putExtra("parent", parent)
+            .putExtra("page", page)
+            .setData(
+                android.net.Uri.parse(
+                    "mood://choose/" + id + "/" + slot + "/" + parent + "/" + page));
+    return PendingIntent.getBroadcast(c, 0, intent, FLAGS);
+  }
+
+  private static RemoteViews choicePanel(
+      Context c, int id, ChoicePage requested, Emotion parent, List<Emotion> variants) {
+    int last = (variants.size() - 1) / OPTIONS.length;
+    int page = Math.min(requested.page, last);
+    int start = page * OPTIONS.length;
+    RemoteViews panel = new RemoteViews(c.getPackageName(), R.layout.widget_choices);
+    panel.setTextViewText(R.id.choice_title, parent.title);
+    panel.setOnClickPendingIntent(R.id.choice_close, choose(c, id, -1, "", 0));
+    for (int i = 0; i < OPTIONS.length; i++) {
+      int row = OPTIONS[i];
+      if (start + i >= variants.size()) {
+        panel.setViewVisibility(row, View.INVISIBLE);
+        continue;
+      }
+      Emotion option = variants.get(start + i);
+      panel.setTextViewText(row, option.title);
+      panel.setContentDescription(row, option.title + " — записать");
+      panel.setOnClickPendingIntent(
+          row,
+          PendingIntent.getBroadcast(
+              c, 0, recordIntent(c, id, requested.slot, option.key, true), FLAGS));
+    }
+    panel.setViewVisibility(R.id.choice_navigation, last == 0 ? View.GONE : View.VISIBLE);
+    panel.setTextViewText(R.id.choice_page, (page + 1) + " / " + (last + 1));
+    panel.setViewVisibility(R.id.choice_previous, page == 0 ? View.INVISIBLE : View.VISIBLE);
+    panel.setViewVisibility(R.id.choice_next, page == last ? View.INVISIBLE : View.VISIBLE);
+    panel.setOnClickPendingIntent(
+        R.id.choice_previous, choose(c, id, requested.slot, parent.key, page - 1));
+    panel.setOnClickPendingIntent(
+        R.id.choice_next, choose(c, id, requested.slot, parent.key, page + 1));
+    return panel;
   }
 
   static void update(Context c, AppWidgetManager manager, int id) {
@@ -148,6 +230,16 @@ public class MoodWidget extends AppWidgetProvider {
             c.getPackageName(), compact ? R.layout.widget_compact : R.layout.widget_full);
     try (MoodStore store = new MoodStore(c)) {
       List<Emotion> emotions = store.slots();
+      ChoicePage requested = pages.get(id);
+      if (requested != null) {
+        Emotion parent = emotions.get(requested.slot);
+        List<Emotion> variants = store.variants(parent.key);
+        if (parent.key.equals(requested.parent) && !variants.isEmpty()) {
+          manager.updateAppWidget(id, choicePanel(c, id, requested, parent, variants));
+          return;
+        }
+        pages.remove(id, requested);
+      }
       int[] backgrounds = {
         R.drawable.cell_0,
         R.drawable.cell_1,
@@ -177,19 +269,10 @@ public class MoodWidget extends AppWidgetProvider {
         for (int n = 0; n < Emotion.COLORS.length; n++)
           if (e.color == Emotion.COLORS[n]) colorIndex = n;
         v.setInt(CELLS[i], "setBackgroundResource", backgrounds[colorIndex]);
-        int flags = PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE;
-        PendingIntent click;
-        if (expands) {
-          Intent choose =
-              new Intent(c, WidgetChoiceActivity.class)
-                  .putExtra("parent", e.key)
-                  .putExtra("widget", id)
-                  .putExtra("slot", i)
-                  .setData(android.net.Uri.parse("mood://choose/" + id + "/" + i + "/" + e.key));
-          click = PendingIntent.getActivity(c, 0, choose, flags);
-        } else {
-          click = PendingIntent.getBroadcast(c, 0, recordIntent(c, id, i, e.key, false), flags);
-        }
+        PendingIntent click =
+            expands
+                ? choose(c, id, i, e.key, 0)
+                : PendingIntent.getBroadcast(c, 0, recordIntent(c, id, i, e.key, false), FLAGS);
         v.setOnClickPendingIntent(CELLS[i], click);
       }
       v.setOnClickPendingIntent(R.id.widget_header, open(c, 0));

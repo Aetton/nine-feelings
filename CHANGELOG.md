@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.4.4 — 2026-12-12
+
+- Updated the default emotion grid and kept existing entries and custom buttons.
+- Widget choices open inside the widget, with paging for longer lists.
+
 ## 0.4.3 — 2026-12-12
 
 - Each widget button can open a configurable list of choices.
