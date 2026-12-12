@@ -35,7 +35,7 @@ public final class StoreInstrumentation extends Instrumentation {
     Bundle status = new Bundle();
     status.putString("class", getClass().getName());
     status.putString("test", name);
-    status.putInt("numtests", 10);
+    status.putInt("numtests", 11);
     status.putInt("current", ++count);
     sendStatus(1, status);
     try {
@@ -192,6 +192,39 @@ public final class StoreInstrumentation extends Instrumentation {
             check(s.count() == 1 && s.get(1).comment.equals("v2"), "v2 migration preserves entry");
             s.add(s.slots().get(0));
             check(s.count() == 2, "v2 can append");
+          }
+        });
+    test(
+        "variantsArchiveAndBackup",
+        () -> {
+          try (MoodStore source = fresh();
+              MoodStore target = fresh()) {
+            check(source.variants("NEUTRAL").size() == 3, "center has defaults");
+            Emotion parent = source.slots().get(0);
+            check(source.variants(parent.key).isEmpty(), "other buttons are direct by default");
+            source.replaceSlot(
+                0,
+                parent.title,
+                parent.symbol,
+                parent.color,
+                Arrays.asList("Первый", "Второй", "Третий", "Четвёртый"));
+            Emotion selected = source.variants(parent.key).get(1);
+            long id = source.add(selected);
+            source.replaceSlot(
+                0, parent.title, parent.symbol, parent.color, Arrays.asList("Четвёртый", "Первый"));
+            check(source.variants(parent.key).get(0).title.equals("Четвёртый"), "custom order");
+            check(source.get(id).emotion.key.equals(selected.key), "removed choice keeps history");
+            ByteArrayOutputStream output = new ByteArrayOutputStream();
+            BackupCodec.write(source, output);
+            JSONObject backup = BackupCodec.read(new ByteArrayInputStream(output.toByteArray()));
+            check(BackupCodec.restore(target, backup) == 1, "variant entry restored");
+            check(target.variants(parent.key).size() == 2, "variant choices restored");
+            check(target.latest().emotion.title.equals("Второй"), "archived variant restored");
+            check(target.statistics(0).counts.get(selected.key) == 1, "variant counted separately");
+            target.replaceSlot(
+                0, parent.title, parent.symbol, parent.color, Collections.emptyList());
+            check(target.variants(parent.key).isEmpty(), "can disable expansion");
+            check(target.count() == 1, "disabling retains entry");
           }
         });
     test(

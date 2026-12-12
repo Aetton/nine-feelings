@@ -63,6 +63,12 @@ final class BackupCodec {
       }
       writer.endArray().name("slots").beginArray();
       for (Emotion e : store.slots()) writer.value(e.key);
+      writer.endArray().name("variants").beginArray();
+      for (Emotion parent : store.slots()) {
+        writer.beginArray();
+        for (Emotion variant : store.variants(parent.key)) writer.value(variant.key);
+        writer.endArray();
+      }
       writer.endArray().name("entries").beginArray();
       try (Cursor c =
           db.rawQuery("SELECT uuid,time,emotion,comment FROM entries ORDER BY time,_id", null)) {
@@ -132,6 +138,26 @@ final class BackupCodec {
     }
     for (int i = 0; i < 9; i++)
       if (!keys.contains(slots.getString(i))) throw new JSONException("Неизвестная ячейка");
+    if (root.has("variants")) {
+      JSONArray variants = root.getJSONArray("variants");
+      if (variants.length() != slots.length()) throw new JSONException("Неверный список вариантов");
+      Set<String> parents = new HashSet<>();
+      for (int i = 0; i < slots.length(); i++) parents.add(slots.getString(i));
+      Map<String, List<String>> byParent = new HashMap<>();
+      for (int i = 0; i < variants.length(); i++) {
+        JSONArray options = variants.getJSONArray(i);
+        Set<String> seen = new LinkedHashSet<>();
+        for (int j = 0; j < options.length(); j++) {
+          String key = options.getString(j);
+          if (!keys.contains(key) || parents.contains(key) || !seen.add(key))
+            throw new JSONException("Неверный вариант эмоции");
+        }
+        List<String> list = new ArrayList<>(seen);
+        List<String> previous = byParent.put(slots.getString(i), list);
+        if (previous != null && !previous.equals(list))
+          throw new JSONException("Несовместимые варианты ячейки");
+      }
+    }
     for (int i = 0; i < entries.length(); i++) {
       JSONObject e = entries.getJSONObject(i);
       String uuid = text(e, "uuid", 64);
@@ -189,6 +215,16 @@ final class BackupCodec {
         ContentValues v = new ContentValues();
         v.put("emotion_key", slots.getString(i));
         db.update("slots", v, "position=?", new String[] {String.valueOf(i)});
+      }
+      if (root.has("variants")) {
+        JSONArray variants = root.getJSONArray("variants");
+        for (int i = 0; i < slots.length(); i++) {
+          String parent = slots.getString(i);
+          db.delete("variants", "parent=?", new String[] {parent});
+          JSONArray options = variants.getJSONArray(i);
+          for (int j = 0; j < options.length(); j++)
+            MoodStore.insertVariant(db, parent, j, options.getString(j));
+        }
       }
       db.setTransactionSuccessful();
       return added;

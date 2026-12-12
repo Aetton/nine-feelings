@@ -35,7 +35,7 @@ public class MainActivity extends Activity {
   private String editorKind;
   private long editorEntry;
   private int editorSlot;
-  private EditText editorText, editorSymbol;
+  private EditText editorText, editorSymbol, editorVariants;
   private Spinner editorSpinner;
   private boolean loaded = false;
 
@@ -179,6 +179,8 @@ public class MainActivity extends Activity {
       out.putString("editor_text", editorText.getText().toString());
       out.putInt("editor_selection", editorSpinner.getSelectedItemPosition());
       if (editorSymbol != null) out.putString("editor_symbol", editorSymbol.getText().toString());
+      if (editorVariants != null)
+        out.putString("editor_variants", editorVariants.getText().toString());
     }
   }
 
@@ -190,6 +192,8 @@ public class MainActivity extends Activity {
     } else editSlot(b.getInt("editor_slot"));
     editorText.setText(b.getString("editor_text", ""));
     if (editorSymbol != null) editorSymbol.setText(b.getString("editor_symbol", ""));
+    if (editorVariants != null && b.containsKey("editor_variants"))
+      editorVariants.setText(b.getString("editor_variants"));
     if (b.getInt("editor_selection", 0) < editorSpinner.getCount())
       editorSpinner.setSelection(b.getInt("editor_selection", 0));
   }
@@ -394,26 +398,33 @@ public class MainActivity extends Activity {
         .setTitle("Как ты сейчас?")
         .setItems(
             labels,
-            (d, n) -> {
-              try {
-                store.add(choices.get(n));
-                MoodWidget.refreshAll(this);
-                tab = "history";
-                historyPage = 0;
-                render();
-                Toast.makeText(this, "Сохранено", Toast.LENGTH_SHORT).show();
-              } catch (Exception ex) {
-                error();
-              }
+            (dialog, index) -> {
+              Emotion parent = choices.get(index);
+              List<Emotion> variants = store.variants(parent.key);
+              if (variants.isEmpty()) recordEmotion(parent);
+              else WidgetChoiceActivity.choose(this, parent, variants, this::recordEmotion);
             })
         .setNegativeButton("Отмена", null)
         .show();
   }
 
+  private void recordEmotion(Emotion emotion) {
+    try {
+      store.add(emotion);
+      MoodWidget.refreshAll(this);
+      tab = "history";
+      historyPage = 0;
+      render();
+      Toast.makeText(this, "Сохранено", Toast.LENGTH_SHORT).show();
+    } catch (RuntimeException ex) {
+      error();
+    }
+  }
+
   private void edit(MoodStore.Entry entry) {
     LinearLayout form = column();
     form.setPadding(dp(22), dp(8), dp(22), 0);
-    List<Emotion> choices = new ArrayList<>(store.slots());
+    List<Emotion> choices = new ArrayList<>(store.recordingChoices());
     int selection = -1;
     for (int i = 0; i < choices.size(); i++)
       if (choices.get(i).key.equals(entry.emotion.key)) selection = i;
@@ -486,6 +497,7 @@ public class MainActivity extends Activity {
     editorEntry = entry.id;
     editorText = comment;
     editorSymbol = null;
+    editorVariants = null;
     editorSpinner = emotions;
     dialog.show();
   }
@@ -635,12 +647,29 @@ public class MainActivity extends Activity {
       if (current.color == Emotion.COLORS[i]) color.setSelection(i);
     form.addView(color);
     space(form, 8);
-    form.addView(
-        text("Изменится только кнопка. Прошлые записи сохранят прежнее значение.", 12, MUTED));
+    form.addView(text("Варианты", 13, MUTED));
+    EditText variants = new EditText(this);
+    variants.setInputType(
+        android.text.InputType.TYPE_CLASS_TEXT
+            | android.text.InputType.TYPE_TEXT_FLAG_MULTI_LINE
+            | android.text.InputType.TYPE_TEXT_FLAG_CAP_SENTENCES);
+    variants.setGravity(Gravity.TOP);
+    variants.setMaxLines(5);
+    variants.setHint("По одному варианту на строку");
+    variants.setText(
+        String.join(
+            "\n",
+            store.variants(current.key).stream()
+                .map(item -> item.title)
+                .collect(java.util.stream.Collectors.toList())));
+    form.addView(variants);
+    form.addView(text("Пустой список — запись одним нажатием.", 12, MUTED));
+    ScrollView scroll = new ScrollView(this);
+    scroll.addView(form);
     AlertDialog dialog =
         new AlertDialog.Builder(this)
             .setTitle("Ячейка " + (position + 1))
-            .setView(form)
+            .setView(scroll)
             .setPositiveButton("Сохранить", null)
             .setNegativeButton("Отмена", null)
             .create();
@@ -660,9 +689,24 @@ public class MainActivity extends Activity {
                         symbol.setError("Введи значок");
                         return;
                       }
+                      List<String> options = new ArrayList<>();
+                      Set<String> seen = new HashSet<>();
+                      for (String line : variants.getText().toString().split("\\R")) {
+                        String option = line.trim();
+                        if (option.isEmpty()) continue;
+                        if (option.length() > 24 || !seen.add(option)) {
+                          variants.setError("Варианты должны различаться и вмещать до 24 символов");
+                          return;
+                        }
+                        options.add(option);
+                      }
                       try {
                         store.replaceSlot(
-                            position, title, icon, Emotion.COLORS[color.getSelectedItemPosition()]);
+                            position,
+                            title,
+                            icon,
+                            Emotion.COLORS[color.getSelectedItemPosition()],
+                            options);
                         MoodWidget.refreshAll(this);
                         dialog.dismiss();
                         render();
@@ -675,6 +719,7 @@ public class MainActivity extends Activity {
     editorSlot = position;
     editorText = name;
     editorSymbol = symbol;
+    editorVariants = variants;
     editorSpinner = color;
     dialog.show();
   }

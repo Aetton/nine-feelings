@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.4.3 — 2026-12-12
+
+- Each widget button can open a configurable list of choices.
+- The default center offers three distinct choices.
+- Backups retain the choices and old entries keep their original labels.
+
 ## 0.4.1 — 2026-11-13
 
 - Comment editor starts at one line and grows with input, up to eight visible lines.

@@ -28,7 +28,7 @@ public final class MoodStore extends SQLiteOpenHelper {
         c,
         name,
         null,
-        3,
+        4,
         db -> {
           throw new android.database.sqlite.SQLiteDatabaseCorruptException(
               "Diary database is corrupt; automatic deletion disabled");
@@ -49,6 +49,7 @@ public final class MoodStore extends SQLiteOpenHelper {
     db.execSQL("CREATE INDEX entries_time ON entries(time,_id)");
     db.execSQL("CREATE UNIQUE INDEX entries_uuid ON entries(uuid)");
     createCatalog(db, Emotion.defaults());
+    createVariants(db);
   }
 
   private void createCatalog(SQLiteDatabase db, Emotion[] defaults) {
@@ -76,6 +77,54 @@ public final class MoodStore extends SQLiteOpenHelper {
       db.execSQL("UPDATE entries SET uuid=lower(hex(randomblob(16))) WHERE uuid IS NULL");
       db.execSQL("CREATE UNIQUE INDEX entries_uuid ON entries(uuid)");
     }
+    if (oldV < 4) createVariants(db);
+  }
+
+  private void createVariants(SQLiteDatabase db) {
+    db.execSQL(
+        "CREATE TABLE variants (parent TEXT NOT NULL REFERENCES emotions(emotion_key),"
+            + " position INTEGER NOT NULL, child TEXT NOT NULL REFERENCES emotions(emotion_key),"
+            + " PRIMARY KEY(parent,position), UNIQUE(parent,child))");
+    Emotion center = slots(db).get(4);
+    if (center.key.equals("NEUTRAL")) {
+      String[] titles = {"Ровно", "Вырубило", "ХЗ"};
+      for (int i = 0; i < titles.length; i++) {
+        Emotion child = new Emotion("NEUTRAL_VARIANT_" + i, titles[i], center.symbol, center.color);
+        insertEmotion(db, child);
+        insertVariant(db, center.key, i, child.key);
+      }
+    }
+  }
+
+  static void insertVariant(SQLiteDatabase db, String parent, int position, String child) {
+    ContentValues values = new ContentValues();
+    values.put("parent", parent);
+    values.put("position", position);
+    values.put("child", child);
+    db.insertOrThrow("variants", null, values);
+  }
+
+  public List<Emotion> variants(String parent) {
+    List<Emotion> result = new ArrayList<>();
+    try (Cursor c =
+        getReadableDatabase()
+            .rawQuery(
+                "SELECT e.emotion_key,e.title,e.symbol,e.color FROM variants v JOIN emotions e"
+                    + " ON e.emotion_key=v.child WHERE v.parent=? ORDER BY v.position",
+                new String[] {parent})) {
+      while (c.moveToNext())
+        result.add(new Emotion(c.getString(0), c.getString(1), c.getString(2), c.getInt(3)));
+    }
+    return result;
+  }
+
+  public List<Emotion> recordingChoices() {
+    List<Emotion> choices = new ArrayList<>();
+    for (Emotion parent : slots()) {
+      choices.add(parent);
+      choices.addAll(variants(parent.key));
+    }
+    return choices;
   }
 
   private void insertEmotion(SQLiteDatabase db, Emotion e) {
@@ -88,13 +137,16 @@ public final class MoodStore extends SQLiteOpenHelper {
   }
 
   public List<Emotion> slots() {
+    return slots(getReadableDatabase());
+  }
+
+  private List<Emotion> slots(SQLiteDatabase db) {
     List<Emotion> result = new ArrayList<>();
     try (Cursor c =
-        getReadableDatabase()
-            .rawQuery(
-                "SELECT e.emotion_key,e.title,e.symbol,e.color FROM slots s JOIN emotions e ON"
-                    + " e.emotion_key=s.emotion_key ORDER BY s.position",
-                null)) {
+        db.rawQuery(
+            "SELECT e.emotion_key,e.title,e.symbol,e.color FROM slots s JOIN emotions e ON"
+                + " e.emotion_key=s.emotion_key ORDER BY s.position",
+            null)) {
       while (c.moveToNext())
         result.add(new Emotion(c.getString(0), c.getString(1), c.getString(2), c.getInt(3)));
     }
@@ -102,6 +154,11 @@ public final class MoodStore extends SQLiteOpenHelper {
   }
 
   public void replaceSlot(int position, String title, String symbol, int color) {
+    replaceSlot(position, title, symbol, color, null);
+  }
+
+  public void replaceSlot(
+      int position, String title, String symbol, int color, List<String> variantTitles) {
     title = title.trim();
     symbol = symbol.trim();
     boolean validColor = false;
@@ -113,16 +170,41 @@ public final class MoodStore extends SQLiteOpenHelper {
         || symbol.isEmpty()
         || symbol.length() > 12
         || !validColor) throw new IllegalArgumentException("Invalid emotion");
-    Emotion old = slots().get(position);
-    if (old.title.equals(title) && old.symbol.equals(symbol) && old.color == color) return;
+    if (variantTitles != null) {
+      Set<String> seen = new HashSet<>();
+      for (String variant : variantTitles)
+        if (variant.isEmpty() || variant.length() > 24 || !seen.add(variant))
+          throw new IllegalArgumentException("Invalid variant");
+    }
     SQLiteDatabase db = getWritableDatabase();
     db.beginTransaction();
     try {
-      Emotion revision = new Emotion(UUID.randomUUID().toString(), title, symbol, color);
-      insertEmotion(db, revision);
-      ContentValues v = new ContentValues();
-      v.put("emotion_key", revision.key);
-      db.update("slots", v, "position=?", new String[] {String.valueOf(position)});
+      Emotion old = slots().get(position);
+      List<Emotion> previous = variants(old.key);
+      Emotion parent = old;
+      if (!old.title.equals(title) || !old.symbol.equals(symbol) || old.color != color) {
+        parent = new Emotion(UUID.randomUUID().toString(), title, symbol, color);
+        insertEmotion(db, parent);
+        ContentValues v = new ContentValues();
+        v.put("emotion_key", parent.key);
+        db.update("slots", v, "position=?", new String[] {String.valueOf(position)});
+      }
+      Map<String, Emotion> byTitle = new LinkedHashMap<>();
+      for (Emotion item : previous) byTitle.put(item.title, item);
+      if (variantTitles != null || parent != old) {
+        List<String> titles =
+            variantTitles == null ? new ArrayList<>(byTitle.keySet()) : variantTitles;
+        db.delete("variants", "parent=?", new String[] {old.key});
+        for (int i = 0; i < titles.size(); i++) {
+          String label = titles.get(i);
+          Emotion child = byTitle.get(label);
+          if (child == null || !child.symbol.equals(symbol) || child.color != color) {
+            child = new Emotion(UUID.randomUUID().toString(), label, symbol, color);
+            insertEmotion(db, child);
+          }
+          insertVariant(db, parent.key, i, child.key);
+        }
+      }
       db.setTransactionSuccessful();
     } finally {
       db.endTransaction();
@@ -215,7 +297,7 @@ public final class MoodStore extends SQLiteOpenHelper {
 
   public Statistics statistics(long since) {
     Statistics s = new Statistics();
-    for (Emotion e : slots()) {
+    for (Emotion e : recordingChoices()) {
       s.emotions.put(e.key, e);
       s.current.add(e.key);
     }

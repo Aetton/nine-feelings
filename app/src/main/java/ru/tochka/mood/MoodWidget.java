@@ -46,7 +46,12 @@ public class MoodWidget extends AppWidgetProvider {
               pending.finish();
               return;
             }
-            Emotion selected = store.emotion(key);
+            Emotion parent = store.slots().get(slot);
+            List<Emotion> variants = store.variants(parent.key);
+            Emotion selected =
+                intent.getBooleanExtra("variant", false)
+                    ? variants.stream().filter(e -> e.key.equals(key)).findFirst().orElse(null)
+                    : variants.isEmpty() && parent.key.equals(key) ? parent : null;
             if (selected == null) {
               pending.finish();
               return;
@@ -123,6 +128,16 @@ public class MoodWidget extends AppWidgetProvider {
         c, 0, intent, PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
   }
 
+  static Intent recordIntent(Context context, int widget, int slot, String key, boolean variant) {
+    return new Intent(context, MoodWidget.class)
+        .setAction(RECORD)
+        .putExtra("slot", slot)
+        .putExtra("emotion_key", key)
+        .putExtra("widget", widget)
+        .putExtra("variant", variant)
+        .setData(android.net.Uri.parse("mood://record/" + widget + "/" + slot + "/" + key));
+  }
+
   static void update(Context c, AppWidgetManager manager, int id) {
     if (manager.getAppWidgetInfo(id) == null) return;
     boolean compact =
@@ -155,22 +170,27 @@ public class MoodWidget extends AppWidgetProvider {
               e.symbol.length(),
               android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
         v.setTextViewText(CELLS[i], label);
-        v.setContentDescription(CELLS[i], e.title + " — записать эмоцию");
+        boolean expands = !store.variants(e.key).isEmpty();
+        v.setContentDescription(
+            CELLS[i], e.title + (expands ? " — выбрать вариант" : " — записать эмоцию"));
         int colorIndex = 0;
         for (int n = 0; n < Emotion.COLORS.length; n++)
           if (e.color == Emotion.COLORS[n]) colorIndex = n;
         v.setInt(CELLS[i], "setBackgroundResource", backgrounds[colorIndex]);
-        Intent record =
-            new Intent(c, MoodWidget.class)
-                .setAction(RECORD)
-                .putExtra("slot", i)
-                .putExtra("emotion_key", e.key)
-                .putExtra("widget", id)
-                .setData(android.net.Uri.parse("mood://record/" + id + "/" + i + "/" + e.key));
-        v.setOnClickPendingIntent(
-            CELLS[i],
-            PendingIntent.getBroadcast(
-                c, 0, record, PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE));
+        int flags = PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE;
+        PendingIntent click;
+        if (expands) {
+          Intent choose =
+              new Intent(c, WidgetChoiceActivity.class)
+                  .putExtra("parent", e.key)
+                  .putExtra("widget", id)
+                  .putExtra("slot", i)
+                  .setData(android.net.Uri.parse("mood://choose/" + id + "/" + i + "/" + e.key));
+          click = PendingIntent.getActivity(c, 0, choose, flags);
+        } else {
+          click = PendingIntent.getBroadcast(c, 0, recordIntent(c, id, i, e.key, false), flags);
+        }
+        v.setOnClickPendingIntent(CELLS[i], click);
       }
       v.setOnClickPendingIntent(R.id.widget_header, open(c, 0));
       MoodStore.Entry latest = store.latest();
